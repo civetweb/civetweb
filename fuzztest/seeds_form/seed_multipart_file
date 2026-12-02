@@ -1,0 +1,6 @@
+1--XBOUND
+Content-Disposition: form-data; name="up"; filename="a.txt"
+Content-Type: text/plain
+
+ABCDEF
+--XBOUND--
