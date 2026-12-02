@@ -491,6 +491,188 @@ LLVMFuzzerTestOneInput_RESPONSE(const uint8_t *data, size_t size)
 
 #endif // defined(TEST_FUZZ3)
 
+
+#if defined(TEST_FUZZ5)
+
+/* fuzz target 5: HTTP digest authentication.
+ *
+ * Threat model: the fuzz input is the value of an HTTP "Authorization"
+ * request header.  The server runs with global_auth_file and
+ * authentication_domain set, so EVERY request crosses check_authorization
+ * -> parse_auth_header -> read_auth_file (src/md5.inl), with fully
+ * attacker-controlled user/realm/nonce/uri/response/qop/nc/cnonce fields.
+ * Memory safety violations (ASan/UBSan) in the digest header parser and
+ * the MD5 computation are real findings.
+ *
+ * First input byte selects the fixed request head:
+ *   '0' no Authorization header (401 challenge + nonce generation path)
+ *   '1' Authorization: Basic <input>
+ *   else Authorization: Digest <input>
+ */
+
+static struct mg_context *auth_ctx = 0;
+
+static void
+civetweb_auth_exit(void)
+{
+	printf("CivetWeb auth server exit\n");
+	mg_stop(auth_ctx);
+	auth_ctx = 0;
+	test_sleep(5);
+}
+
+static void
+civetweb_auth_init(void)
+{
+	static const char *AUTH_OPTIONS[] = {
+	    "listening_ports",
+	    "0", /* port: auto */
+	    "document_root",
+	    "fuzztest/docroot",
+	    "global_auth_file",
+	    "/tmp/cw_fuzz_htdigest",
+	    "authentication_domain",
+	    "testrealm",
+	    NULL,
+	    NULL};
+	/* htdigest line: user "fuzzuser", realm "testrealm", password
+	 * "fuzzpass"; HA1 = md5("fuzzuser:testrealm:fuzzpass")
+	 *             = 6ec6b6c2c2a3e4bf4d4b17596b35e6f6 */
+	static const char *HTDIGEST_LINE =
+	    "fuzzuser:testrealm:6ec6b6c2c2a3e4bf4d4b17596b35e6f6\n";
+	FILE *f;
+	struct mg_callbacks callbacks;
+	struct mg_server_port ports[8];
+
+	memset(&callbacks, 0, sizeof(callbacks));
+	memset(&ports, 0, sizeof(ports));
+
+	f = fopen("/tmp/cw_fuzz_htdigest", "w");
+	if (!f) {
+		TESTabort();
+	}
+	fprintf(f, "%s", HTDIGEST_LINE);
+	fclose(f);
+
+	auth_ctx = mg_start(&callbacks, 0, AUTH_OPTIONS);
+	if (!auth_ctx) {
+		fprintf(stderr,
+		        "\nCivetWeb auth test server failed to start\n");
+		TESTabort();
+	}
+	if (mg_get_server_ports(auth_ctx, 8, ports) != 1) {
+		TESTabort();
+	}
+	if (ports[0].is_ssl != 0) {
+		TESTabort();
+	}
+	PORT_NUM_HTTP = ports[0].port;
+
+	printf("CivetWeb auth server running on port %i\n", (int)PORT_NUM_HTTP);
+	test_sleep(5);
+	atexit(civetweb_auth_exit);
+}
+
+int LLVMFuzzerInitialize(int *argc, char ***argv);
+
+int
+LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+	/* Silence unused args warning. */
+	(void)(argc);
+	(void)(argv);
+
+	civetweb_auth_init();
+	return 0;
+}
+
+static int
+LLVMFuzzerTestOneInput_REQUEST_AUTH(const uint8_t *data, size_t size)
+{
+	static char req[128 * 1024];
+	const char *auth;
+	size_t hn, vlen;
+	int r;
+	SOCKET sock;
+	struct sockaddr_in sin;
+	char trash[1024];
+
+	if ((size < 1) || (size + 256 >= sizeof(req))) {
+		return 1;
+	}
+
+	auth = NULL;
+	switch (data[0]) {
+	case '0':
+		break;
+	case '1':
+		auth = "Basic ";
+		break;
+	default:
+		auth = "Digest ";
+		break;
+	}
+
+	hn = (size_t)snprintf(req,
+	                      sizeof(req),
+	                      "GET / HTTP/1.1\r\n"
+	                      "Host: localhost\r\n"
+	                      "Connection: close\r\n");
+	if (auth != NULL) {
+		r = snprintf(
+		    req + hn, sizeof(req) - hn, "Authorization: %s", auth);
+		if (r <= 0) {
+			return 1;
+		}
+		hn += (size_t)r;
+		vlen = size - 1;
+		if (hn + vlen + 3 > sizeof(req)) {
+			return 1;
+		}
+		memcpy(req + hn, data + 1, vlen);
+		hn += vlen;
+	}
+	r = snprintf(req + hn, sizeof(req) - hn, "\r\n\r\n");
+	if (r <= 0) {
+		return 1;
+	}
+	hn += (size_t)r;
+
+	sock = socket(AF_INET, SOCK_STREAM, 6);
+	if (sock == -1) {
+		r = errno;
+		fprintf(stderr, "Error: Cannot create socket [%s]\n", strerror(r));
+		return 1;
+	}
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+	sin.sin_port = htons(PORT_NUM_HTTP);
+	r = connect(sock, (struct sockaddr *)&sin, sizeof(sin));
+	if (r != 0) {
+		r = errno;
+		fprintf(stderr, "Error: Cannot connect [%s]\n", strerror(r));
+		closesocket(sock);
+		return 1;
+	}
+
+	r = send(sock, req, (int)hn, 0);
+	if (r != (int)hn) {
+		fprintf(stderr, "Warning: %i bytes sent\n", r);
+	}
+	/* Half-close, so the server never waits for a request body. */
+	shutdown(sock, SHUT_WR);
+
+	while ((r = recv(sock, trash, sizeof(trash), 0)) > 0) {
+	};
+
+	shutdown(sock, SHUT_RDWR);
+	closesocket(sock);
+	return 0;
+}
+
+#endif // defined(TEST_FUZZ5)
+
 /********************************************************/
 /* MAIN for fuzztest                                    */
 /********************************************************/
@@ -518,9 +700,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	LLVMFuzzerTestOneInput_REQUEST_HTTP2(data, size);
 	return 0;
 #elif defined(TEST_FUZZ5)
-	/* fuzz target 5: calling an internal server test function,
-	 *                bypassing network sockets */
-	LLVMFuzzerTestOneInput_process_new_connection(data, size);
+	/* fuzz target 5: HTTP digest authentication */
+	LLVMFuzzerTestOneInput_REQUEST_AUTH(data, size);
 	return 0;
 #else
 /* planned targets */

@@ -1,0 +1,1 @@
+2username="fuzzuser", realm="testrealm", nonce="1234", uri="/", response="6ec6b6c2c2a3e4bf4d4b17596b35e6f6", qop=auth, nc=00000001, cnonce="abc"
