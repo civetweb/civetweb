@@ -491,6 +491,246 @@ LLVMFuzzerTestOneInput_RESPONSE(const uint8_t *data, size_t size)
 
 #endif // defined(TEST_FUZZ3)
 
+
+#if defined(TEST_FUZZ4)
+
+/* fuzz target 4: form/multipart request handling.
+ *
+ * Threat model: the fuzz input is the body of an HTTP request directed to
+ * the /f URI.  The server registers a request handler that passes the
+ * request to mg_handle_form_request, so the untrusted bytes cross the
+ * trust boundary in the urlencoded and multipart/form-data parsers
+ * (src/handle_form.inl) and in the request header/body framing
+ * (src/civetweb.c, including Transfer-Encoding: chunked).  Memory safety
+ * violations (ASan/UBSan) on attacker-reachable parsing are real findings.
+ *
+ * The first input byte selects the fixed request head (kept routable,
+ * while the remaining attacker-controlled bytes cross the parser):
+ *   '0' application/x-www-form-urlencoded + Content-Length
+ *   '1' multipart/form-data; boundary=XBOUND + Content-Length
+ *   '2' multipart/form-data; boundary=XBOUND + Transfer-Encoding: chunked
+ *   else text/plain (parser error path)
+ */
+
+static struct mg_context *form_ctx = 0;
+
+static int
+form_field_found(const char *key,
+                 const char *filename,
+                 char *path,
+                 size_t pathlen,
+                 void *user_data)
+{
+	(void)key;
+	(void)user_data;
+
+	if (filename != NULL) {
+		/* Store uploads to a fixed, always-overwritten path. */
+		if (pathlen > 32) {
+			snprintf(path, pathlen, "/tmp/cw_fuzz_form_upload");
+			return MG_FORM_FIELD_STORAGE_STORE;
+		}
+		return MG_FORM_FIELD_STORAGE_SKIP;
+	}
+	return MG_FORM_FIELD_STORAGE_GET;
+}
+
+static int
+form_field_get(const char *key,
+               const char *value,
+               size_t valuelen,
+               void *user_data)
+{
+	(void)key;
+	(void)value;
+	(void)valuelen;
+	(void)user_data;
+	return MG_FORM_FIELD_HANDLE_NEXT;
+}
+
+static int
+form_field_store(const char *path, long long file_size, void *user_data)
+{
+	(void)path;
+	(void)user_data;
+	return (file_size >= 0) ? MG_FORM_FIELD_HANDLE_NEXT
+	                        : MG_FORM_FIELD_HANDLE_ABORT;
+}
+
+static int
+form_handler(struct mg_connection *conn, void *cbdata)
+{
+	struct mg_form_data_handler fdh;
+	char cntbuf[16];
+	int ret;
+
+	memset(&fdh, 0, sizeof(fdh));
+	fdh.field_found = form_field_found;
+	fdh.field_get = form_field_get;
+	fdh.field_store = form_field_store;
+	(void)cbdata;
+
+	ret = mg_handle_form_request(conn, &fdh);
+
+	mg_response_header_start(conn, (ret >= 0) ? 200 : 400);
+	mg_response_header_add(conn, "Content-Type", "text/plain", -1);
+	snprintf(cntbuf, sizeof(cntbuf), "%i", ret);
+	mg_response_header_add(conn, "X-Fields", cntbuf, -1);
+	mg_response_header_send(conn);
+
+	return (ret >= 0) ? 200 : 400;
+}
+
+static void
+civetweb_form_exit(void)
+{
+	printf("CivetWeb form server exit\n");
+	mg_stop(form_ctx);
+	form_ctx = 0;
+	test_sleep(5);
+}
+
+static void
+civetweb_form_init(void)
+{
+	static const char *FORM_OPTIONS[] = {"listening_ports",
+	                                     "0", /* port: auto */
+	                                     "document_root",
+	                                     "fuzztest/docroot",
+	                                     NULL,
+	                                     NULL};
+	struct mg_callbacks callbacks;
+	struct mg_server_port ports[8];
+
+	memset(&callbacks, 0, sizeof(callbacks));
+	memset(&ports, 0, sizeof(ports));
+
+	form_ctx = mg_start(&callbacks, 0, FORM_OPTIONS);
+	if (!form_ctx) {
+		fprintf(stderr,
+		        "\nCivetWeb form test server failed to start\n");
+		TESTabort();
+	}
+	if (mg_get_server_ports(form_ctx, 8, ports) != 1) {
+		fprintf(stderr,
+		        "\nCivetWeb form test server: cannot determine port\n");
+		TESTabort();
+	}
+	if (ports[0].is_ssl != 0) {
+		TESTabort();
+	}
+	PORT_NUM_HTTP = ports[0].port;
+
+	mg_set_request_handler(form_ctx, "/f", form_handler, 0);
+
+	printf("CivetWeb form server running on port %i\n", (int)PORT_NUM_HTTP);
+	test_sleep(5);
+	atexit(civetweb_form_exit);
+}
+
+int LLVMFuzzerInitialize(int *argc, char ***argv);
+
+int
+LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+	/* Silence unused args warning. */
+	(void)(argc);
+	(void)(argv);
+
+	civetweb_form_init();
+	return 0;
+}
+
+static int
+LLVMFuzzerTestOneInput_REQUEST_FORM(const uint8_t *data, size_t size)
+{
+	static char req[128 * 1024];
+	const char *ct;
+	size_t clen, hn;
+	int r, chunked;
+	SOCKET sock;
+	struct sockaddr_in sin;
+	char trash[1024];
+
+	if ((size < 2) || (size + 256 >= sizeof(req))) {
+		return 1;
+	}
+
+	switch (data[0]) {
+	case '0':
+		ct = "application/x-www-form-urlencoded";
+		chunked = 0;
+		break;
+	case '1':
+		ct = "multipart/form-data; boundary=XBOUND";
+		chunked = 0;
+		break;
+	case '2':
+		ct = "multipart/form-data; boundary=XBOUND";
+		chunked = 1;
+		break;
+	default:
+		ct = "text/plain";
+		chunked = 0;
+		break;
+	}
+
+	hn = (size_t)snprintf(req,
+	                      sizeof(req),
+	                      "POST /f HTTP/1.1\r\n"
+	                      "Host: localhost\r\n"
+	                      "Connection: close\r\n"
+	                      "Content-Type: %s\r\n",
+	                      ct);
+	if (chunked) {
+		hn += (size_t)snprintf(req + hn,
+		                       sizeof(req) - hn,
+		                       "Transfer-Encoding: chunked\r\n\r\n");
+	} else {
+		hn += (size_t)snprintf(req + hn,
+		                       sizeof(req) - hn,
+		                       "Content-Length: %u\r\n\r\n",
+		                       (unsigned)(size - 1));
+	}
+
+	clen = size - 1;
+	memcpy(req + hn, data + 1, clen);
+
+	sock = socket(AF_INET, SOCK_STREAM, 6);
+	if (sock == -1) {
+		r = errno;
+		fprintf(stderr, "Error: Cannot create socket [%s]\n", strerror(r));
+		return 1;
+	}
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+	sin.sin_port = htons(PORT_NUM_HTTP);
+	r = connect(sock, (struct sockaddr *)&sin, sizeof(sin));
+	if (r != 0) {
+		r = errno;
+		fprintf(stderr, "Error: Cannot connect [%s]\n", strerror(r));
+		closesocket(sock);
+		return 1;
+	}
+
+	r = send(sock, req, (int)(hn + clen), 0);
+	if (r != (int)(hn + clen)) {
+		fprintf(stderr, "Warning: %i bytes sent\n", r);
+	}
+	/* Half-close, so the server never waits for missing body bytes. */
+	shutdown(sock, SHUT_WR);
+
+	while ((r = recv(sock, trash, sizeof(trash), 0)) > 0) {
+	};
+
+	shutdown(sock, SHUT_RDWR);
+	closesocket(sock);
+	return 0;
+}
+
+#endif // defined(TEST_FUZZ4)
+
 /********************************************************/
 /* MAIN for fuzztest                                    */
 /********************************************************/
@@ -513,9 +753,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	LLVMFuzzerTestOneInput_RESPONSE(data, size);
 	return 0;
 #elif defined(TEST_FUZZ4)
-#error "Only useful in HTTP/2 feature branch"
-	/* fuzz target 4: different requests for HTTP/2 server */
-	LLVMFuzzerTestOneInput_REQUEST_HTTP2(data, size);
+	/* fuzz target 4: form/multipart request handling */
+	LLVMFuzzerTestOneInput_REQUEST_FORM(data, size);
 	return 0;
 #elif defined(TEST_FUZZ5)
 	/* fuzz target 5: calling an internal server test function,
