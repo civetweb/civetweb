@@ -472,14 +472,35 @@ LLVMFuzzerTestOneInput_RESPONSE(const uint8_t *data, size_t size)
 	struct mg_connection *conn = mg_connect_client(
 	    "127.0.0.1", PORT_NUM_HTTP, 0, errbuf, sizeof(errbuf));
 	if (!conn) {
-		printf("Connect error: %s\n", errbuf);
+		/* Under heavy fuzzing sockets may be exhausted: retry once. */
 		test_sleep(1);
-		return 1;
+		conn = mg_connect_client(
+		    "127.0.0.1", PORT_NUM_HTTP, 0, errbuf, sizeof(errbuf));
+		if (!conn) {
+			return 1;
+		}
 	}
 	mg_printf(conn, "GET / HTTP/1.0\r\n\r\n");
 
-	int r = mg_get_response(conn, errbuf, sizeof(errbuf), 1000);
+	/* 10 s timeout: the mock server must accept, read the request and
+	 * answer; the previous 1 s timeout let the client give up before
+	 * the answer arrived, leaving the response path unexercised. */
+	int r = mg_get_response(conn, errbuf, sizeof(errbuf), 10000);
 	const struct mg_response_info *ri = mg_get_response_info(conn);
+
+	if (ri != NULL) {
+		/* Read (and discard) the response body: this drives the
+		 * content-length and chunked decoding paths. */
+		char bodybuf[4096];
+		int64_t total = 0;
+		while (total < 65536) {
+			int br = mg_read(conn, bodybuf, sizeof(bodybuf));
+			if (br <= 0) {
+				break;
+			}
+			total += br;
+		}
+	}
 
 	(void)r;
 	(void)ri;
