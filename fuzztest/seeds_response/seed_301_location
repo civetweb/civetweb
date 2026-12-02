@@ -1,0 +1,4 @@
+HTTP/1.0 301 Moved Permanently
+Location: http://localhost/x
+Content-Length: 0
+
