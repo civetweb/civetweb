@@ -4101,6 +4101,164 @@ START_TEST(test_handle_form)
 END_TEST
 
 
+static int
+FormPreambleFound(const char *key,
+                  const char *filename,
+                  char *path,
+                  size_t pathlen,
+                  void *user_data)
+{
+	(void)key;
+	(void)filename;
+	(void)path;
+	(void)pathlen;
+	(void)user_data;
+	return MG_FORM_FIELD_STORAGE_GET;
+}
+
+
+static int
+FormPreambleGet(const char *key,
+                const char *value,
+                size_t valuelen,
+                void *user_data)
+{
+	(void)key;
+	(void)value;
+	(void)valuelen;
+	(void)user_data;
+	return MG_FORM_FIELD_HANDLE_GET;
+}
+
+
+static int
+FormPreambleHandler(struct mg_connection *conn, void *cbdata)
+{
+	struct mg_form_data_handler fdh = {FormPreambleFound,
+	                                   FormPreambleGet,
+	                                   NULL,
+	                                   NULL};
+	char reply[16];
+	int len;
+
+	(void)cbdata;
+
+	len = snprintf(reply, sizeof(reply), "%i", mg_handle_form_request(conn, &fdh));
+	/* A framed reply keeps the connection open for the next request */
+	mg_printf(conn,
+	          "HTTP/1.1 200 OK\r\n"
+	          "Content-Type: text/plain\r\n"
+	          "Content-Length: %i\r\n"
+	          "\r\n"
+	          "%s",
+	          len,
+	          reply);
+
+	return 200;
+}
+
+
+/* Regression test for the multipart preamble scan (#1404): a multipart body
+ * shorter than its boundary, sent on a connection whose previous request left
+ * the boundary in the stack buffer, must not be scanned past the data read. */
+START_TEST(test_multipart_preamble_underflow)
+{
+	struct mg_context *ctx;
+	const char *OPTIONS[8];
+	int opt_idx = 0;
+	const char *boundary = "BOUNDARYP10AB";
+	char body[4096];
+	char reply[64];
+	char ebuf[256];
+	struct mg_connection *conn;
+	const struct mg_response_info *ri;
+	size_t i;
+	int res;
+
+	mark_point();
+
+	memset((void *)OPTIONS, 0, sizeof(OPTIONS));
+	OPTIONS[opt_idx++] = "listening_ports";
+	OPTIONS[opt_idx++] = "8898";
+	OPTIONS[opt_idx++] = "request_timeout_ms";
+	OPTIONS[opt_idx++] = "10000";
+	OPTIONS[opt_idx++] = "enable_keep_alive";
+	OPTIONS[opt_idx++] = "yes";
+	ck_assert_int_le(opt_idx, (int)(sizeof(OPTIONS) / sizeof(OPTIONS[0])));
+	ck_assert(OPTIONS[sizeof(OPTIONS) / sizeof(OPTIONS[0]) - 1] == NULL);
+
+	ctx = test_mg_start(NULL, &g_ctx, OPTIONS, __LINE__);
+	ck_assert(ctx != NULL);
+	g_ctx = ctx;
+
+	mg_set_request_handler(ctx, "/handle_form_preamble", FormPreambleHandler, NULL);
+
+	test_sleep(1);
+
+	/* First request: fill the form buffer with copies of the boundary */
+	memset(body, 'X', 8);
+	for (i = 8; i < sizeof(body); i++) {
+		body[i] = boundary[(i - 8) % strlen(boundary)];
+	}
+
+	memset(ebuf, 0, sizeof(ebuf));
+	conn = mg_connect_client("127.0.0.1", 8898, 0, ebuf, sizeof(ebuf));
+	ck_assert_str_eq(ebuf, "");
+	ck_assert(conn != NULL);
+
+	mg_printf(conn,
+	          "POST /handle_form_preamble HTTP/1.1\r\n"
+	          "Host: localhost:8898\r\n"
+	          "Content-Type: application/x-www-form-urlencoded\r\n"
+	          "Content-Length: %u\r\n"
+	          "\r\n",
+	          (unsigned int)sizeof(body));
+	mg_write(conn, body, sizeof(body));
+	res = mg_get_response(conn, ebuf, sizeof(ebuf), 10000);
+	ck_assert_int_ge(res, 0);
+	(void)mg_read(conn, reply, sizeof(reply));
+
+	/* Second request on the same connection: a body shorter than the boundary */
+	mg_printf(conn,
+	          "POST /handle_form_preamble HTTP/1.1\r\n"
+	          "Host: localhost:8898\r\n"
+	          "Connection: close\r\n"
+	          "Content-Type: multipart/form-data; boundary=%s\r\n"
+	          "Content-Length: 3\r\n"
+	          "\r\n"
+	          "AAA",
+	          boundary);
+	(void)mg_get_response(conn, ebuf, sizeof(ebuf), 10000);
+	mg_close_connection(conn);
+
+	/* Liveness probe on a new connection */
+	memset(ebuf, 0, sizeof(ebuf));
+	conn = mg_connect_client("127.0.0.1", 8898, 0, ebuf, sizeof(ebuf));
+	ck_assert_str_eq(ebuf, "");
+	ck_assert(conn != NULL);
+
+	mg_printf(conn,
+	          "POST /handle_form_preamble HTTP/1.1\r\n"
+	          "Host: localhost:8898\r\n"
+	          "Connection: close\r\n"
+	          "Content-Type: application/x-www-form-urlencoded\r\n"
+	          "Content-Length: 3\r\n"
+	          "\r\n"
+	          "a=b");
+	res = mg_get_response(conn, ebuf, sizeof(ebuf), 10000);
+	ck_assert_int_ge(res, 0);
+	ri = mg_get_response_info(conn);
+	ck_assert(ri != NULL);
+	ck_assert_int_eq(ri->status_code, 200);
+
+	mg_close_connection(conn);
+
+	g_ctx = NULL;
+	test_mg_stop(ctx, __LINE__);
+}
+END_TEST
+
+
 START_TEST(test_http_auth)
 {
 #if !defined(NO_FILES)
@@ -5892,6 +6050,8 @@ make_public_server_suite(void)
 	TCase *const tcase_serverrequests = tcase_create("Server Requests");
 	TCase *const tcase_storebody = tcase_create("Store Body");
 	TCase *const tcase_handle_form = tcase_create("Handle Form");
+	TCase *const tcase_multipart_preamble_underflow =
+	    tcase_create("Multipart Preamble Underflow");
 	TCase *const tcase_http_auth = tcase_create("HTTP Authentication");
 	TCase *const tcase_keep_alive = tcase_create("HTTP Keep Alive");
 	TCase *const tcase_error_handling = tcase_create("Error handling");
@@ -5961,6 +6121,12 @@ make_public_server_suite(void)
 	tcase_add_test(tcase_handle_form, test_handle_form);
 	tcase_set_timeout(tcase_handle_form, civetweb_mid_server_test_timeout);
 	suite_add_tcase(suite, tcase_handle_form);
+
+	tcase_add_test(tcase_multipart_preamble_underflow,
+	               test_multipart_preamble_underflow);
+	tcase_set_timeout(tcase_multipart_preamble_underflow,
+	                  civetweb_mid_server_test_timeout);
+	suite_add_tcase(suite, tcase_multipart_preamble_underflow);
 
 	tcase_add_test(tcase_http_auth, test_http_auth);
 	tcase_set_timeout(tcase_http_auth, civetweb_min_server_test_timeout);
