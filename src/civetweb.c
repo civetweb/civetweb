@@ -14335,7 +14335,7 @@ parse_match_net(const struct vec *vec, const union usa *sa, int no_strict)
 				uint32_t net = ((uint32_t)a << 24) | ((uint32_t)b << 16)
 				               | ((uint32_t)c << 8) | (uint32_t)d;
 				uint32_t mask = slash ? (0xFFFFFFFFu << (32 - slash)) : 0;
-				return (ip & mask) == net;
+				return (ip & mask) == (net & mask);
 			}
 			return 0;
 		}
@@ -14399,7 +14399,7 @@ parse_match_net(const struct vec *vec, const union usa *sa, int no_strict)
 						} else if (8 * i < slash) {
 							mask = (uint8_t)(0xFFu << (8 * i + 8 - slash));
 						}
-						if ((ip & mask) != net) {
+						if ((ip & mask) != (net & mask)) {
 							return 0;
 						}
 					}

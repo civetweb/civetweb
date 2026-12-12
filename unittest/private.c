@@ -1082,6 +1082,88 @@ START_TEST(test_parse_port_string)
 END_TEST
 
 
+START_TEST(test_parse_match_net)
+{
+	struct t_test_parse_match_net {
+		const char *subnet;
+		int expected;
+	};
+
+	static struct t_test_parse_match_net testdata4[] = {
+	    /* client address is 192.168.1.5 */
+	    {"192.168.1.0/24", 1},
+	    {"192.168.1.5/24", 1}, /* host bits set, same subnet */
+	    {"192.168.1.5/32", 1},
+	    {"192.168.1.5", 1},
+	    {"192.168.1.4", 0},
+	    {"192.168.2.0/24", 0},
+	    {"0.0.0.0/0", 1},
+	    {"10.1.2.3/0", 1}, /* /0 matches every address */
+	    {"10.0.0.0/8", 0},
+	    {"192.168.1.0/33", -1},
+	    {NULL, 0}};
+
+#if defined(USE_IPV6)
+	static struct t_test_parse_match_net testdata6[] = {
+	    /* client address is 2001:db8::5 */
+	    {"[2001:db8::]/64", 1},
+	    {"[2001:db8::1]/64", 1}, /* interface bits set, same subnet */
+	    {"2001:db8::1/64", 1},   /* same, without square brackets */
+	    {"[2001:db8::5]/128", 1},
+	    {"[2001:db8::4]/128", 0},
+	    {"[2001:db9::]/64", 0},
+	    {NULL, 0}};
+#endif
+
+	union usa sa;
+	struct vec vec;
+	int i, ret;
+
+	mark_point();
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sin.sin_family = AF_INET;
+	sa.sin.sin_addr.s_addr = htonl(0xC0A80105u); /* 192.168.1.5 */
+
+	for (i = 0; testdata4[i].subnet != NULL; i++) {
+		vec.ptr = testdata4[i].subnet;
+		vec.len = strlen(vec.ptr);
+		ret = parse_match_net(&vec, &sa, 1);
+		if (ret != testdata4[i].expected) {
+			ck_abort_msg("Subnet [%s] against 192.168.1.5: "
+			             "expected %i, got %i",
+			             testdata4[i].subnet,
+			             testdata4[i].expected,
+			             ret);
+		}
+	}
+
+#if defined(USE_IPV6)
+	memset(&sa, 0, sizeof(sa));
+	sa.sin6.sin6_family = AF_INET6;
+	sa.sin6.sin6_addr.s6_addr[0] = 0x20;
+	sa.sin6.sin6_addr.s6_addr[1] = 0x01;
+	sa.sin6.sin6_addr.s6_addr[2] = 0x0d;
+	sa.sin6.sin6_addr.s6_addr[3] = 0xb8;
+	sa.sin6.sin6_addr.s6_addr[15] = 0x05; /* 2001:db8::5 */
+
+	for (i = 0; testdata6[i].subnet != NULL; i++) {
+		vec.ptr = testdata6[i].subnet;
+		vec.len = strlen(vec.ptr);
+		ret = parse_match_net(&vec, &sa, 1);
+		if (ret != testdata6[i].expected) {
+			ck_abort_msg("Subnet [%s] against 2001:db8::5: "
+			             "expected %i, got %i",
+			             testdata6[i].subnet,
+			             testdata6[i].expected,
+			             ret);
+		}
+	}
+#endif
+}
+END_TEST
+
+
 START_TEST(test_parse_http_headers)
 {
 	char buf[2048];
@@ -1743,6 +1825,7 @@ make_private_suite(void)
 	TCase *const tcase_internal_parse_5 = tcase_create("Internal Parsing 5");
 	TCase *const tcase_internal_parse_6 = tcase_create("Internal Parsing 6");
 	TCase *const tcase_internal_parse_7 = tcase_create("Internal Parsing 7");
+	TCase *const tcase_internal_parse_8 = tcase_create("Internal Parsing 8");
 	TCase *const tcase_encode_decode = tcase_create("Encode Decode");
 	TCase *const tcase_mask_data = tcase_create("Mask Data");
 	TCase *const tcase_parse_date_string = tcase_create("Date Parsing");
@@ -1800,6 +1883,10 @@ make_private_suite(void)
 	tcase_set_timeout(tcase_internal_parse_7, civetweb_min_test_timeout);
 	suite_add_tcase(suite, tcase_internal_parse_7);
 
+	tcase_add_test(tcase_internal_parse_8, test_parse_match_net);
+	tcase_set_timeout(tcase_internal_parse_8, civetweb_min_test_timeout);
+	suite_add_tcase(suite, tcase_internal_parse_8);
+
 	tcase_add_test(tcase_encode_decode, test_encode_decode);
 	tcase_set_timeout(tcase_encode_decode, civetweb_min_test_timeout);
 	suite_add_tcase(suite, tcase_encode_decode);
@@ -1842,6 +1929,7 @@ MAIN_PRIVATE(void)
 	test_remove_dot_segments(0);
 	test_parse_date_string(0);
 	test_parse_port_string(0);
+	test_parse_match_net(0);
 	test_parse_http_message(0);
 	test_parse_http_headers(0);
 	test_sha1(0);
