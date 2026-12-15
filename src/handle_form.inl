@@ -741,13 +741,21 @@ mg_handle_form_request(struct mg_connection *conn,
 			 *     [CRLF epilogue]
 			 */
 
-			if (part_no == 0) {
+			if ((part_no == 0) && (buf_fill >= (bl + 2))) {
 				size_t preamble_length = 0;
-				/* skip over the preamble until we find a complete boundary
-				 * limit the preamble length to prevent abuse */
+				/* A dash-boundary occupies bl + 2 bytes, so it can only
+				 * start at offsets up to buf_fill - bl - 2. Comparing
+				 * beyond that would read past the data read so far. */
+				size_t preamble_max = buf_fill - bl - 2;
+
+				/* limit the preamble length to prevent abuse */
+				if (preamble_max > 1024) {
+					preamble_max = 1024;
+				}
+
+				/* skip over the preamble until we find a complete boundary */
 				/* +2 for the -- preceding the boundary */
-				while (preamble_length < 1024
-				       && (preamble_length < buf_fill - bl)
+				while ((preamble_length < preamble_max)
 				       && strncmp(buf + preamble_length + 2, boundary, bl)) {
 					preamble_length++;
 				}
@@ -755,7 +763,7 @@ mg_handle_form_request(struct mg_connection *conn,
 				if (0 == strncmp(buf + preamble_length + 2, boundary, bl)) {
 					memmove(buf,
 					        buf + preamble_length,
-					        (unsigned)buf_fill - (unsigned)preamble_length);
+					        buf_fill - preamble_length);
 					buf_fill -= preamble_length;
 					buf[buf_fill] = 0;
 				}
