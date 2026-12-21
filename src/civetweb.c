@@ -21112,7 +21112,10 @@ mg_socketpair(int *sockA, int *sockB)
 #else
 	/** No socketpair() call is available, so we'll have to roll our own
 	 * implementation */
-	asock = socket(PF_INET, SOCK_STREAM, 0);
+	/* socket() and accept() return a SOCKET, which is 64 bits wide on Win64.
+	 * The handles are stored in int (the type of the out parameters), so cast
+	 * explicitly; INVALID_SOCKET still converts to -1. */
+	asock = (int)socket(PF_INET, SOCK_STREAM, 0);
 	if (asock >= 0) {
 		struct sockaddr_in addr;
 		struct sockaddr *pa = (struct sockaddr *)&addr;
@@ -21126,9 +21129,9 @@ mg_socketpair(int *sockA, int *sockB)
 		if ((bind(asock, pa, sizeof(addr)) == 0)
 		    && (getsockname(asock, pa, &addrLen) == 0)
 		    && (listen(asock, 1) == 0)) {
-			temp[0] = socket(PF_INET, SOCK_STREAM, 0);
+			temp[0] = (int)socket(PF_INET, SOCK_STREAM, 0);
 			if ((temp[0] >= 0) && (connect(temp[0], pa, sizeof(addr)) == 0)) {
-				temp[1] = accept(asock, pa, &addrLen);
+				temp[1] = (int)accept(asock, pa, &addrLen);
 				if (temp[1] >= 0) {
 					closesocket(asock);
 					*sockA = temp[0];
