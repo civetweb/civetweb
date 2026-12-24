@@ -212,6 +212,29 @@ START_TEST(test_parse_http_message)
 	ck_assert_int_gt(lenreq12, lenhdr12);
 	ck_assert_int_eq(lenhdr12, get_http_header_len(req12, lenreq12));
 	ck_assert_int_eq(lenhdr12, test_parse_http_request(req12, lenreq12, &ri));
+
+	/* Leading empty lines are skipped by the parser, so the header
+	 * length must include them or the body starts at the wrong
+	 * offset (issue #1488). Only empty lines is incomplete. */
+	{
+		char req13[] =
+		    "\r\n\r\nPOST /x HTTP/1.1\r\nContent-Length: 4\r\n\r\nBODY";
+		char req14[] = "\n\nGET / HTTP/1.0\n\n";
+		char empty_lines[] = "\r\n\r\n";
+		int lenreq13 = (int)strlen(req13);
+		int lenhdr13 = lenreq13 - 4; /* length without body */
+		int lenreq14 = (int)strlen(req14);
+
+		ck_assert_int_eq(lenhdr13, get_http_header_len(req13, lenreq13));
+		ck_assert_int_eq(lenhdr13,
+		                 test_parse_http_request(req13, lenreq13, &ri));
+		ck_assert_str_eq("POST", ri.request_method);
+		ck_assert_int_eq(lenreq14, get_http_header_len(req14, lenreq14));
+		ck_assert_int_eq(lenreq14,
+		                 test_parse_http_request(req14, lenreq14, &ri));
+		ck_assert_int_eq(0, get_http_header_len(empty_lines, 4));
+		ck_assert_int_eq(0, get_http_header_len(empty_lines + 2, 2));
+	}
 }
 END_TEST
 
