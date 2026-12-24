@@ -8264,7 +8264,20 @@ static int
 get_http_header_len(const char *buf, int buflen)
 {
 	int i;
-	for (i = 0; i < buflen; i++) {
+	int init_skip = 0;
+
+	/* Ignore leading whitespace (empty lines) before the request or
+	 * response line, as parse_http_request()/parse_http_response() do.
+	 * Otherwise the header length ends at the leading empty lines
+	 * while the parser reads the message beyond them, so the body is
+	 * taken from the wrong offset. A buffer containing only leading
+	 * whitespace is incomplete (return 0), not a complete header. */
+	while ((init_skip < buflen)
+	       && isspace((unsigned char)buf[init_skip])) {
+		init_skip++;
+	}
+
+	for (i = init_skip; i < buflen; i++) {
 		/* Do an unsigned comparison in some conditions below */
 		const unsigned char c = (unsigned char)buf[i];
 
