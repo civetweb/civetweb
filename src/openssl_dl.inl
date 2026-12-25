@@ -31,6 +31,7 @@ typedef struct bignum BIGNUM;
 typedef struct ossl_init_settings_st OPENSSL_INIT_SETTINGS;
 typedef struct evp_md EVP_MD;
 typedef struct x509 X509;
+typedef struct x509_verify_param_st X509_VERIFY_PARAM;
 
 
 #define SSL_CTRL_OPTIONS (32)
@@ -180,6 +181,7 @@ typedef int (*tSSL_next_protos_advertised_cb)(SSL *ssl,
 	      .ptr)
 
 #define SSL_CTX_set_timeout (*(long (*)(SSL_CTX *, long))ssl_sw[42].ptr)
+#define SSL_get0_param (*(X509_VERIFY_PARAM * (*)(SSL *)) ssl_sw[43].ptr)
 
 #define SSL_CTX_clear_options(ctx, op)                                         \
 	SSL_CTX_ctrl((ctx), SSL_CTRL_CLEAR_OPTIONS, (op), NULL)
@@ -230,6 +232,10 @@ typedef int (*tSSL_next_protos_advertised_cb)(SSL *ssl,
 #define BN_free (*(void (*)(const BIGNUM *a))crypto_sw[13].ptr)
 #define CRYPTO_free (*(void (*)(void *addr))crypto_sw[14].ptr)
 #define ERR_clear_error (*(void (*)(void))crypto_sw[15].ptr)
+#define X509_VERIFY_PARAM_set1_host                                            \
+	(*(int (*)(X509_VERIFY_PARAM *, const char *, size_t))crypto_sw[16].ptr)
+#define X509_VERIFY_PARAM_set1_ip_asc                                          \
+	(*(int (*)(X509_VERIFY_PARAM *, const char *))crypto_sw[17].ptr)
 
 #define OPENSSL_free(a) CRYPTO_free(a)
 
@@ -287,6 +293,7 @@ static struct ssl_func ssl_sw[] = {
     {"SSL_CTX_set_alpn_select_cb", TLS_ALPN, NULL},
     {"SSL_CTX_set_next_protos_advertised_cb", TLS_ALPN, NULL},
     {"SSL_CTX_set_timeout", TLS_Mandatory, NULL},
+    {"SSL_get0_param", TLS_Mandatory, NULL},
     {NULL, TLS_END_OF_LIST, NULL}};
 
 
@@ -309,6 +316,8 @@ static struct ssl_func crypto_sw[] = {
     {"BN_free", TLS_Mandatory, NULL},
     {"CRYPTO_free", TLS_Mandatory, NULL},
     {"ERR_clear_error", TLS_Mandatory, NULL},
+    {"X509_VERIFY_PARAM_set1_host", TLS_Mandatory, NULL},
+    {"X509_VERIFY_PARAM_set1_ip_asc", TLS_Mandatory, NULL},
     {NULL, TLS_END_OF_LIST, NULL}};
 #endif
 
@@ -389,6 +398,7 @@ typedef int (*tSSL_next_protos_advertised_cb)(SSL *ssl,
 	      .ptr)
 
 #define SSL_CTX_set_timeout (*(long (*)(SSL_CTX *, long))ssl_sw[42].ptr)
+#define SSL_get0_param (*(X509_VERIFY_PARAM * (*)(SSL *)) ssl_sw[43].ptr)
 
 
 #define SSL_CTX_set_options(ctx, op)                                           \
@@ -454,6 +464,10 @@ typedef int (*tSSL_next_protos_advertised_cb)(SSL *ssl,
 #define BN_free (*(void (*)(const BIGNUM *a))crypto_sw[22].ptr)
 #define CRYPTO_free (*(void (*)(void *addr))crypto_sw[23].ptr)
 #define ERR_clear_error (*(void (*)(void))crypto_sw[24].ptr)
+#define X509_VERIFY_PARAM_set1_host                                            \
+	(*(int (*)(X509_VERIFY_PARAM *, const char *, size_t))crypto_sw[25].ptr)
+#define X509_VERIFY_PARAM_set1_ip_asc                                          \
+	(*(int (*)(X509_VERIFY_PARAM *, const char *))crypto_sw[26].ptr)
 
 #define OPENSSL_free(a) CRYPTO_free(a)
 
@@ -510,6 +524,7 @@ static struct ssl_func ssl_sw[] = {
     {"SSL_CTX_set_alpn_select_cb", TLS_ALPN, NULL},
     {"SSL_CTX_set_next_protos_advertised_cb", TLS_ALPN, NULL},
     {"SSL_CTX_set_timeout", TLS_Mandatory, NULL},
+    {"SSL_get0_param", TLS_Mandatory, NULL},
     {NULL, TLS_END_OF_LIST, NULL}};
 
 
@@ -541,5 +556,7 @@ static struct ssl_func crypto_sw[] = {
     {"BN_free", TLS_Mandatory, NULL},
     {"CRYPTO_free", TLS_Mandatory, NULL},
     {"ERR_clear_error", TLS_Mandatory, NULL},
+    {"X509_VERIFY_PARAM_set1_host", TLS_Mandatory, NULL},
+    {"X509_VERIFY_PARAM_set1_ip_asc", TLS_Mandatory, NULL},
     {NULL, TLS_END_OF_LIST, NULL}};
 #endif /* OPENSSL_API_1_0 */

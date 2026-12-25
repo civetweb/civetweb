@@ -909,6 +909,31 @@ START_TEST(test_mg_server_and_client_tls)
 #endif
 	mg_close_connection(client_conn);
 
+	/* The server certificate is issued for "localhost", so a client that
+	 * asks for a different name must not accept it. */
+	memset(client_err, 0, sizeof(client_err));
+	client_options.host_name = "not-the-server.example.com";
+
+	client_conn = mg_connect_client_secure(&client_options,
+	                                       client_err,
+	                                       sizeof(client_err));
+
+	ck_assert(client_conn == NULL);
+	ck_assert_str_ne(client_err, "");
+
+	/* The name the certificate was issued for is still accepted. */
+	memset(client_err, 0, sizeof(client_err));
+	client_options.host_name = "localhost";
+
+	client_conn = mg_connect_client_secure(&client_options,
+	                                       client_err,
+	                                       sizeof(client_err));
+
+	ck_assert_str_eq(client_err, "");
+	ck_assert(client_conn != NULL);
+
+	mg_close_connection(client_conn);
+
 	/* TODO: A client API using a client certificate is missing */
 
 	test_sleep(1);

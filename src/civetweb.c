@@ -16977,7 +16977,19 @@ sslize(struct mg_connection *conn,
 
 	if (client_options) {
 		if (client_options->host_name) {
+			X509_VERIFY_PARAM *param = SSL_get0_param(conn->ssl);
+
 			SSL_set_tlsext_host_name(conn->ssl, client_options->host_name);
+
+			/* Peer verification (if enabled by the caller) checks the
+			 * certificate chain, but not the name it was issued for, so the
+			 * name has to be registered here. */
+			if (!X509_VERIFY_PARAM_set1_ip_asc(param,
+			                                   client_options->host_name)) {
+				X509_VERIFY_PARAM_set1_host(param,
+				                            client_options->host_name,
+				                            0);
+			}
 		}
 	}
 
