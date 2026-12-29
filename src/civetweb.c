@@ -11070,6 +11070,17 @@ parse_http_headers(char **buf, struct mg_header hdr[MG_MAX_HEADERS])
 			dp++;
 		}
 		if (dp == *buf) {
+			/* This line does not start with a header field name. Only an
+			 * empty line terminates the header block. Everything else
+			 * (obsolete line folding, a line starting with a non US-ASCII
+			 * byte, ...) is not a header, and treating it as the end of the
+			 * header block would silently drop all headers behind it -
+			 * including Content-Length, which changes the message framing
+			 * (RFC 9112, 2.2 and 5.2). */
+			if ((*dp != '\r') && (*dp != '\n') && (*dp != '\0')) {
+				/* This is not a valid field. */
+				return -1;
+			}
 			/* End of headers reached. */
 			break;
 		}
@@ -11132,6 +11143,14 @@ parse_http_headers(char **buf, struct mg_header hdr[MG_MAX_HEADERS])
 			break;
 		}
 	}
+
+	if (i == (int)MG_MAX_HEADERS) {
+		/* The header block holds more headers than we can store. Returning
+		 * the first MG_MAX_HEADERS would drop the rest, with the same effect
+		 * on the message framing as above. */
+		return -1;
+	}
+
 	return num_headers;
 }
 

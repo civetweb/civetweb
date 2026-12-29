@@ -1086,7 +1086,7 @@ START_TEST(test_parse_http_headers)
 {
 	char buf[2048];
 	char *ptr;
-	int ret;
+	int i, ret;
 	struct mg_header hdr[MG_MAX_HEADERS];
 
 	memset(hdr, 0, sizeof(hdr));
@@ -1336,6 +1336,46 @@ START_TEST(test_parse_http_headers)
 	ck_assert_ptr_eq(hdr[1].value, &buf[9]);
 	ck_assert_ptr_eq(hdr[2].name, &buf[12]);
 	ck_assert_ptr_eq(hdr[2].value, &buf[16]);
+
+	/* Obsolete line folding: " e: f" is not a header, and the headers
+	 * behind it must not be dropped silently. */
+	memset(hdr, 0, sizeof(hdr));
+	memset(buf, 0, sizeof(buf));
+	strcpy(buf, "a: b\r\n e: f\r\nc: d\r\n\r\n");
+	ptr = &buf[0];
+	ret = parse_http_headers(&ptr, hdr);
+	ck_assert_int_eq(ret, -1);
+
+	/* Same for a line starting with a byte outside US-ASCII. */
+	memset(hdr, 0, sizeof(hdr));
+	memset(buf, 0, sizeof(buf));
+	strcpy(buf, "a: b\r\n\xC3\xA4: f\r\nc: d\r\n\r\n");
+	ptr = &buf[0];
+	ret = parse_http_headers(&ptr, hdr);
+	ck_assert_int_eq(ret, -1);
+
+	/* Exactly MG_MAX_HEADERS headers still parse ... */
+	memset(hdr, 0, sizeof(hdr));
+	memset(buf, 0, sizeof(buf));
+	for (i = 0; i < MG_MAX_HEADERS; i++) {
+		sprintf(buf + strlen(buf), "h%03i: v\r\n", i);
+	}
+	strcat(buf, "\r\n");
+	ptr = &buf[0];
+	ret = parse_http_headers(&ptr, hdr);
+	ck_assert_int_eq(ret, (int)MG_MAX_HEADERS);
+	ck_assert_str_eq(hdr[MG_MAX_HEADERS - 1].name, "h063");
+
+	/* ... one more does not, since the surplus headers cannot be stored. */
+	memset(hdr, 0, sizeof(hdr));
+	memset(buf, 0, sizeof(buf));
+	for (i = 0; i <= MG_MAX_HEADERS; i++) {
+		sprintf(buf + strlen(buf), "h%03i: v\r\n", i);
+	}
+	strcat(buf, "\r\n");
+	ptr = &buf[0];
+	ret = parse_http_headers(&ptr, hdr);
+	ck_assert_int_eq(ret, -1);
 }
 END_TEST
 
